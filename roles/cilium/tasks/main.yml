@@ -1,0 +1,33 @@
+---
+- name: Download Cilium CLI
+  get_url:
+    url: "https://github.com/cilium/cilium-cli/releases/download/v{{ cilium_cli_version }}/cilium-linux-amd64.tar.gz"
+    dest: /tmp/cilium-cli.tar.gz
+    mode: '0644'
+
+- name: Extract Cilium CLI
+  unarchive:
+    src: /tmp/cilium-cli.tar.gz
+    dest: /usr/local/bin
+    remote_src: yes
+
+- name: Install Cilium
+  command: >
+    cilium install
+    --version {{ cilium_version }}
+    --set kubeProxyReplacement=true
+  when:
+    - is_init_cp is defined
+    - is_init_cp | bool
+  register: cilium_install
+  changed_when: "'Cilium successfully installed' in cilium_install.stdout"
+
+- name: Wait for Cilium to be ready
+  command: cilium status --wait
+  when:
+    - is_init_cp is defined
+    - is_init_cp | bool
+  retries: 10
+  delay: 30
+  register: cilium_status
+  until: cilium_status.rc == 0

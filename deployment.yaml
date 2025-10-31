@@ -1,0 +1,15 @@
+---
+- name: Deploy Lynqo region cluster
+  hosts: all
+  become: yes
+  gather_facts: yes
+  any_errors_fatal: yes
+
+  roles:
+    - { role: common, tags: ['common'] }
+    - { role: wireguard, tags: ['wireguard'] }
+    - { role: haproxy, tags: ['haproxy'] }
+    - { role: kubeadm, tags: ['kubeadm'] }
+    - { role: control_plane, tags: ['control_plane'] }
+    - { role: cilium, tags: ['cilium'] }
+    - { role: longhorn, tags: ['longhorn'] }

@@ -1,0 +1,138 @@
+---
+- name: Check if Kubernetes is already initialized
+  stat:
+    path: /etc/kubernetes/admin.conf
+  register: k8s_initialized
+
+- name: Create kubeadm config file
+  template:
+    src: kubeadm-config.yaml.j2
+    dest: /tmp/kubeadm-config.yaml
+    mode: '0600'
+  when:
+    - is_init_cp is defined
+    - is_init_cp | bool
+    - not k8s_initialized.stat.exists
+
+- name: Initialize first control plane node
+  command: kubeadm init --config /tmp/kubeadm-config.yaml --upload-certs --skip-phases=addon/kube-proxy --ignore-preflight-errors=Port-6443
+  when:
+    - is_init_cp is defined
+    - is_init_cp | bool
+    - not k8s_initialized.stat.exists
+  register: kubeadm_init
+
+- name: Wait for API server to be ready
+  uri:
+    url: "https://{{ wg_ip }}:6443/healthz"
+    validate_certs: no
+    status_code: 200
+  register: api_health
+  until: api_health.status == 200
+  retries: 30
+  delay: 10
+  when:
+    - is_init_cp is defined
+    - is_init_cp | bool
+  changed_when: false
+
+- name: Generate join command
+  command: kubeadm token create --print-join-command
+  register: join_command_raw
+  when:
+    - is_init_cp is defined
+    - is_init_cp | bool
+
+- name: Get certificate key
+  command: kubeadm init phase upload-certs --upload-certs
+  register: cert_key_raw
+  when:
+    - is_init_cp is defined
+    - is_init_cp | bool
+
+- name: Set join command facts
+  set_fact:
+    join_command: "{{ join_command_raw.stdout }}"
+    certificate_key: "{{ cert_key_raw.stdout_lines[-1] }}"
+  when:
+    - is_init_cp is defined
+    - is_init_cp | bool
+
+- name: Wait for first control plane to complete
+  pause:
+    seconds: 10
+  when:
+    - is_init_cp is not defined or not (is_init_cp | bool)
+
+- name: Gather join info from first node
+  set_fact:
+    cluster_join_command: "{{ hostvars[groups['all'][0]]['join_command'] }}"
+    cluster_cert_key: "{{ hostvars[groups['all'][0]]['certificate_key'] }}"
+  when:
+    - is_init_cp is not defined or not (is_init_cp | bool)
+
+- name: Join other control plane nodes
+  shell: >
+    {{ cluster_join_command | replace('127.0.0.1:6443', hostvars[groups['all'][0]]['wg_ip'] + ':6443') }}
+    --node-name="{{ inventory_hostname }}"
+    --apiserver-advertise-address={{ wg_ip }}
+    --control-plane
+    --certificate-key {{ cluster_cert_key }}
+    --ignore-preflight-errors=Port-6443
+  when:
+    - is_init_cp is not defined or not (is_init_cp | bool)
+    - not k8s_initialized.stat.exists
+    - cluster_join_command is defined
+    - cluster_cert_key is defined
+
+- name: Create .kube directory
+  file:
+    path: /root/.kube
+    state: directory
+    mode: '0755'
+
+- name: Wait for admin.conf to exist
+  wait_for:
+    path: /etc/kubernetes/admin.conf
+    timeout: 300
+
+- name: Copy admin.conf to .kube/config
+  copy:
+    src: /etc/kubernetes/admin.conf
+    dest: /root/.kube/config
+    remote_src: yes
+    mode: '0600'
+
+- name: Start HAProxy
+  systemd:
+    name: haproxy
+    state: started
+    enabled: yes
+
+- name: Remove taint from control plane nodes
+  command: kubectl taint nodes --all node-role.kubernetes.io/control-plane-
+  ignore_errors: yes
+  run_once: true
+
+- name: Wait for all nodes to be present
+  shell: kubectl get nodes --no-headers | wc -l
+  register: node_count
+  until: node_count.stdout | int == groups['all'] | length
+  retries: 30
+  delay: 10
+  run_once: true
+  changed_when: false
+
+- name: Display cluster status
+  command: kubectl get nodes -o wide
+  register: cluster_status
+  run_once: true
+  changed_when: false
+
+- name: Show cluster state
+  debug:
+    msg:
+      - "Kubernetes control plane initialized with {{ groups['all'] | length }} nodes"
+      - "{{ cluster_status.stdout_lines }}"
+      - "CNI installation required - nodes will be NotReady until Cilium is deployed"
+  run_once: true

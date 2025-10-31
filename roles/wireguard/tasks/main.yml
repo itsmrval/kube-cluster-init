@@ -1,0 +1,102 @@
+---
+- name: Install WireGuard
+  apt:
+    name:
+      - wireguard
+      - wireguard-tools
+    state: present
+
+- name: Generate WireGuard private key
+  shell: wg genkey
+  register: wg_private_key
+  changed_when: false
+
+- name: Generate WireGuard public key
+  shell: echo "{{ wg_private_key.stdout }}" | wg pubkey
+  register: wg_public_key
+  changed_when: false
+
+- name: Store public key as fact
+  set_fact:
+    my_wg_public_key: "{{ wg_public_key.stdout }}"
+
+- name: Gather all WireGuard public keys
+  set_fact:
+    all_wg_keys: "{{ all_wg_keys | default({}) | combine({inventory_hostname: hostvars[inventory_hostname]['my_wg_public_key']}) }}"
+  run_once: true
+  delegate_to: localhost
+  delegate_facts: true
+
+- name: Wait for all nodes to generate keys
+  set_fact:
+    all_wg_keys: "{{ hostvars['localhost']['all_wg_keys'] }}"
+
+- name: Create WireGuard config directory
+  file:
+    path: /etc/wireguard
+    state: directory
+    mode: '0700'
+
+- name: Create WireGuard interface configuration
+  template:
+    src: wg0.conf.j2
+    dest: /etc/wireguard/wg0.conf
+    mode: '0600'
+  notify: restart wireguard
+
+- name: Enable and start WireGuard
+  systemd:
+    name: wg-quick@wg0
+    enabled: yes
+    state: started
+
+- name: Wait for WireGuard interface to be ready
+  wait_for:
+    timeout: 5
+- name: Check if WireGuard interface is up
+  command: ip link show wg0
+  register: wg_interface_check
+  failed_when: "'UP' not in wg_interface_check.stdout or 'wg0' not in wg_interface_check.stdout"
+
+- name: Get WireGuard status
+  command: wg show wg0
+  register: wg_status
+  changed_when: false
+
+- name: Display WireGuard status
+  debug:
+    var: wg_status.stdout_lines
+
+- name: Check peer handshake status
+  shell: wg show wg0 latest-handshakes | awk '{if ($2 != "0") print $1}'
+  register: active_peers
+  changed_when: false
+
+- name: Display active peers
+  debug:
+    msg: "Active peers with successful handshake: {{ active_peers.stdout_lines | length }}"
+
+- name: Test WireGuard connectivity to all peers
+  shell: |
+    {% for host in groups['all'] %}
+    {% if host != inventory_hostname %}
+    ping -c 2 -W 2 {{ hostvars[host]['wg_ip'] }} || echo "FAILED: {{ host }}"
+    {% endif %}
+    {% endfor %}
+  register: wg_ping_test
+  changed_when: false
+  failed_when: "'FAILED' in wg_ping_test.stdout"
+
+- name: Display ping test results
+  debug:
+    var: wg_ping_test.stdout_lines
+
+- name: Verify all expected peers are connected
+  shell: wg show wg0 peers | wc -l
+  register: peer_count
+  changed_when: false
+  failed_when: peer_count.stdout | int != (groups['all'] | length - 1)
+
+- name: WireGuard mesh verification successful
+  debug:
+    msg: "WireGuard network operational with {{ peer_count.stdout }} peers"

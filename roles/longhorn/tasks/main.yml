@@ -1,0 +1,76 @@
+---
+- name: Ensure open-iscsi service is running
+  systemd:
+    name: iscsid
+    state: started
+    enabled: yes
+
+- name: Create Longhorn storage directory
+  file:
+    path: /var/lib/longhorn
+    state: directory
+    mode: '0755'
+
+- name: Download Longhorn manifest
+  get_url:
+    url: "https://raw.githubusercontent.com/longhorn/longhorn/v{{ longhorn_version }}/deploy/longhorn.yaml"
+    dest: /tmp/longhorn.yaml
+    mode: '0644'
+  run_once: true
+  delegate_to: "{{ groups['all'][0] }}"
+
+- name: Apply Longhorn manifests
+  command: kubectl apply -f /tmp/longhorn.yaml
+  run_once: true
+  delegate_to: "{{ groups['all'][0] }}"
+  register: longhorn_apply
+  changed_when: "'created' in longhorn_apply.stdout or 'configured' in longhorn_apply.stdout"
+
+- name: Wait for Longhorn namespace to be created
+  command: kubectl get namespace longhorn-system
+  run_once: true
+  delegate_to: "{{ groups['all'][0] }}"
+  register: ns_check
+  until: ns_check.rc == 0
+  retries: 30
+  delay: 10
+  changed_when: false
+
+- name: Wait for Longhorn deployments to be ready
+  command: kubectl rollout status deployment/{{ item }} -n longhorn-system --timeout=600s
+  run_once: true
+  delegate_to: "{{ groups['all'][0] }}"
+  loop:
+    - longhorn-driver-deployer
+    - longhorn-ui
+  register: rollout_status
+  changed_when: false
+
+- name: Wait for Longhorn daemonsets to be ready
+  command: kubectl rollout status daemonset/{{ item }} -n longhorn-system --timeout=600s
+  run_once: true
+  delegate_to: "{{ groups['all'][0] }}"
+  loop:
+    - longhorn-manager
+  register: daemonset_status
+  changed_when: false
+
+- name: Set Longhorn as default StorageClass
+  command: kubectl patch storageclass longhorn -p '{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}'
+  run_once: true
+  delegate_to: "{{ groups['all'][0] }}"
+  register: default_sc
+  changed_when: "'patched' in default_sc.stdout"
+
+- name: Verify Longhorn installation
+  command: kubectl get pods -n longhorn-system
+  run_once: true
+  delegate_to: "{{ groups['all'][0] }}"
+  register: longhorn_pods
+  changed_when: false
+
+- name: Display Longhorn status
+  debug:
+    msg:
+      - "{{ longhorn_pods.stdout_lines }}"
+  run_once: true

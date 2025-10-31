@@ -1,0 +1,16 @@
+[Interface]
+Address = {{ wg_ip }}/24
+PrivateKey = {{ wg_private_key.stdout }}
+ListenPort = {{ wg_port }}
+
+{% for host in groups['all'] %}
+{% if host != inventory_hostname %}
+# Peer: {{ host }}
+[Peer]
+PublicKey = {{ hostvars[host]['my_wg_public_key'] }}
+Endpoint = {{ hostvars[host]['public_ip'] }}:{{ hostvars[host]['wg_port'] }}
+AllowedIPs = {{ hostvars[host]['wg_ip'] }}/32
+PersistentKeepalive = 25
+
+{% endif %}
+{% endfor %}

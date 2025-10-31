@@ -1,0 +1,18 @@
+---
+k8s_version: "1.31"
+k8s_version_full: "1.31.1-1.1"
+kubernetes_cni_version: "1.5.0-1.1"
+
+control_plane_endpoint: "127.0.0.1:6443"
+
+wg_interface: wg0
+wg_network: "172.16.0.0/24"
+
+containerd_version: "1.7.22"
+
+pod_network_cidr: "10.244.0.0/16"
+
+cilium_version: "1.16.3"
+cilium_cli_version: "0.16.19"
+
+longhorn_version: "1.7.2"
